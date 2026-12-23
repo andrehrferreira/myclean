@@ -126,34 +126,29 @@ struct GovernorToast {
   bool severe = false;  // a suspend or a kill
 };
 
-// The text of the toast of `notification`: what the governor did to which program, and where the
-// owner answers.
+// The text of the toast of `notification`, a suspend or a kill: what the governor did to which
+// program, and where the owner answers.
 [[nodiscard]] GovernorToast governor_toast(const GovernorNotification& notification);
 // The toast of an orphaned-loop proposal: "End 88 loops of <pattern>?".
 [[nodiscard]] GovernorToast orphan_toast(const OrphanProposalRow& proposal);
 
 // Decides which notifications become toasts: each one newer than every notification seen before
-// (by its time, then its id, so a restarted service whose ids start again is still noticed), at
-// most one per tree per `interval` by the notifications' own times; a suspend or kill is always
-// shown, since the tree is stopped until the owner acts. The first status only sets the baseline:
+// (by its time, then its id, so a restarted service whose ids start again is still noticed) that
+// is about a suspend or a kill, since the tree is stopped until the owner acts. A tree that is only
+// slowed or capped is listed in the dashboard without a toast: under CPU pressure a test run,
+// where every test is a tree of its own, raised 88 toasts in 4 minutes on 2026-12-23. The first
+// status only sets the baseline:
 // notifications pending before the tray started are listed in the dashboard and badge the icon,
 // they are not toasted. Each orphaned-loop proposal newer than every one seen before is toasted
 // once, in act mode only (in observe mode ending is only recorded, so it waits in the dashboard).
 class GovernorToasts {
  public:
-  static constexpr std::chrono::minutes default_interval{5};
-
-  explicit GovernorToasts(std::chrono::minutes interval = default_interval) : interval_(interval) {}
-
   [[nodiscard]] std::vector<GovernorToast> take(const GovernorStatus& status);
 
  private:
-  std::chrono::minutes interval_;
   bool baseline_ = false;
   std::optional<std::pair<WallTime, std::int64_t>> newest_;
   std::optional<std::pair<WallTime, std::int64_t>> newest_proposal_;
-  // Vectors, so that moving the dashboard model never throws.
-  std::vector<std::pair<GovernorProcess, WallTime>> last_by_tree_;
 };
 
 }  // namespace myclean::tray_model

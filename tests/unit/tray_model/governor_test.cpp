@@ -97,11 +97,11 @@ TEST(GovernorToastTest, SaysWhatWasDoneAndWhereToAnswer) {
   EXPECT_NE(suspended.detail.find("3 processes"), std::string::npos);
   EXPECT_NE(suspended.detail.find("Resume, Kill, Allow once or Always allow"), std::string::npos);
   EXPECT_TRUE(suspended.severe);
-  const GovernorToast slowed = governor_toast(
-      status_with(Json::array({governor_notification_json(1, 1000, 300, "bigjob.exe", "ecoqos")}))
+  const GovernorToast killed = governor_toast(
+      status_with(Json::array({governor_notification_json(1, 1000, 300, "bigjob.exe", "kill")}))
           .notifications[0]);
-  EXPECT_EQ(slowed.title, "MyClean slowed bigjob.exe");
-  EXPECT_FALSE(slowed.severe);
+  EXPECT_EQ(killed.title, "MyClean ended bigjob.exe");
+  EXPECT_TRUE(killed.severe);
 }
 
 TEST(GovernorToastsTest, FirstStatusOnlySetsTheBaseline) {
@@ -110,28 +110,27 @@ TEST(GovernorToastsTest, FirstStatusOnlySetsTheBaseline) {
                   .take(status_with(Json::array(
                       {governor_notification_json(1, 1000, 300, "bigjob.exe", "suspend")})))
                   .empty());
-  const std::vector<GovernorToast> next = toasts.take(status_with(
-      Json::array({governor_notification_json(1, 1000, 300, "bigjob.exe", "suspend"),
-                   governor_notification_json(2, 1010, 400, "other.exe", "priority")})));
+  const std::vector<GovernorToast> next = toasts.take(
+      status_with(Json::array({governor_notification_json(1, 1000, 300, "bigjob.exe", "suspend"),
+                               governor_notification_json(2, 1010, 400, "other.exe", "suspend")})));
   ASSERT_EQ(next.size(), 1U);
-  EXPECT_EQ(next[0].title, "MyClean slowed other.exe");
+  EXPECT_EQ(next[0].title, "MyClean suspended other.exe");
 }
 
-// Spec scenarios "Repeated interventions rate-limited" and "New notification after 5 min".
-TEST(GovernorToastsTest, OnePerTreePerFiveMinutes) {
+// Observed on the reference machine: a test run under CPU pressure, each test a tree of its own,
+// raised 88 toasts in 4 minutes. Spec scenario "A slowed tree raises no toast".
+TEST(GovernorToastsTest, ASlowedOrCappedTreeIsNeverToasted) {
   GovernorToasts toasts;
   static_cast<void>(toasts.take(status_with(Json::array())));
-  const auto step = [&](std::int64_t id, std::int64_t time, std::string_view kind) {
-    return toasts
-        .take(status_with(
-            Json::array({governor_notification_json(id, time, 300, "bigjob.exe", kind)})))
-        .size();
-  };
-  EXPECT_EQ(step(1, 1000, "priority"), 1U);
-  EXPECT_EQ(step(2, 1060, "ecoqos"), 0U);
-  EXPECT_EQ(step(3, 1120, "cap_job"), 0U);
-  EXPECT_EQ(step(4, 1299, "cap_job"), 0U);
-  EXPECT_EQ(step(5, 1300, "cap_job"), 1U) << "5 min after the last toast";
+  std::int64_t id = 0;
+  for (const std::string_view step : {"priority", "ecoqos", "cap_job"}) {
+    for (int tree = 0; tree < 30; ++tree) {
+      ++id;
+      const Json notification = governor_notification_json(
+          id, 1000 + (id * 600), static_cast<std::uint32_t>(300 + id), "unit_tests.exe", step);
+      EXPECT_TRUE(toasts.take(status_with(Json::array({notification}))).empty()) << step;
+    }
+  }
 }
 
 TEST(GovernorToastsTest, ASuspendIsAlwaysShown) {
@@ -141,7 +140,7 @@ TEST(GovernorToastsTest, ASuspendIsAlwaysShown) {
                 .take(status_with(Json::array(
                     {governor_notification_json(1, 1000, 300, "bigjob.exe", "cap_job")})))
                 .size(),
-            1U);
+            0U);
   const std::vector<GovernorToast> suspended = toasts.take(status_with(
       Json::array({governor_notification_json(2, 1010, 300, "bigjob.exe", "suspend")})));
   ASSERT_EQ(suspended.size(), 1U);

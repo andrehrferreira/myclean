@@ -134,7 +134,7 @@ int DashboardModel::governor_pending() const {
 void DashboardModel::take_alerts(std::vector<AlertRow> alerts) {
   // Oldest first, so that toasts appear in the order the alerts fired.
   for (const AlertRow& alert : std::ranges::reverse_view(alerts)) {
-    if (!alert.toast_at) {
+    if (!alert.toast_at || alert.rule == quiet_rule) {
       continue;
     }
     const auto seen = std::ranges::find_if(toasted_, [&](const Toasted& toasted) {

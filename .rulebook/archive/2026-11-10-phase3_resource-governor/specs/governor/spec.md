@@ -300,17 +300,17 @@ When the governor evaluates its mode
 Then game mode is active and the build cap is 40 %
 
 ### Requirement: Rate-Limited Owner Notifications
-The tray MUST notify the owner of governor interventions at most once per tree per 5 min, and each notification SHALL offer Resume, Kill, Allow once and Always allow, where Always allow adds the tree's image to the owner's `allow` class persistently and every choice is recorded with actor `owner`.
+The tray MUST list the governor's interventions in the dashboard, at most one notification per tree per 5 min, and MUST raise a toast only for a suspend or a kill: a tree that is only slowed or capped goes on running and raises none. Each notification SHALL offer Resume, Kill, Allow once and Always allow, where Always allow adds the tree's image to the owner's `allow` class persistently and every choice is recorded with actor `owner`.
 
 #### Scenario: Repeated interventions rate-limited
 Given the governor applies three steps to tree T within 2 min
 When the tray processes the interventions
-Then the owner receives one notification for T
+Then the dashboard lists one notification for T
 
 #### Scenario: New notification after 5 min
 Given the last notification for T was 5 min ago
 When the governor applies a new step to T
-Then a new notification for T is shown
+Then a new notification for T is listed
 
 #### Scenario: Always allow
 Given a notification for tree T with root image `bigjob.exe`
@@ -318,8 +318,13 @@ When the owner chooses Always allow
 Then `bigjob.exe` is added to the `allow` class and T's applied steps are rolled back
 And future `bigjob.exe` processes receive no governor action
 
+#### Scenario: A slowed tree raises no toast
+Given CPU pressure and a test run in which every test is a tree of its own
+When the governor lowers the priority of 80 of these trees within 4 min
+Then the tray shows no toast
+
 #### Scenario: Suspend toast never held back
-Given the tray showed a toast for tree T 1 min ago, when the governor lowered T's priority
+Given the dashboard listed a notification for tree T 1 min ago, when the governor lowered T's priority
 When the governor suspends T
 Then the tray shows a toast for T's suspend
 

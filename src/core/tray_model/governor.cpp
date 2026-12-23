@@ -162,21 +162,13 @@ Json governor_user_state_params(const UserStateReading& reading) {
 }
 
 GovernorToast governor_toast(const GovernorNotification& notification) {
-  std::string_view action = "slowed";
-  if (notification.step == "cap_job") {
-    action = "capped";
-  } else if (notification.step == "suspend") {
-    action = "suspended";
-  } else if (notification.step == "kill") {
-    action = "ended";
-  }
-  const bool severe = notification.step == "suspend" || notification.step == "kill";
+  const std::string_view action = notification.step == "kill" ? "ended" : "suspended";
   return GovernorToast{.title = "MyClean " + std::string(action) + " " + notification.image,
                        .detail = std::to_string(notification.members) +
                                  (notification.members == 1 ? " process: " : " processes: ") +
                                  std::string(reason_text(notification.reason)) +
                                  ". Click to Resume, Kill, Allow once or Always allow.",
-                       .severe = severe};
+                       .severe = true};
 }
 
 GovernorToast orphan_toast(const OrphanProposalRow& proposal) {
@@ -212,28 +204,12 @@ std::vector<GovernorToast> GovernorToasts::take(const GovernorStatus& status) {
       continue;
     }
     newest_ = order;
-    if (!baseline_) {
-      continue;
+    const bool stopped = notification.step == "suspend" || notification.step == "kill";
+    if (baseline_ && stopped) {
+      toasts.push_back(governor_toast(notification));
     }
-    const bool always = notification.step == "suspend" || notification.step == "kill";
-    const auto last = std::ranges::find(last_by_tree_, notification.root,
-                                        &std::pair<GovernorProcess, WallTime>::first);
-    if (last == last_by_tree_.end()) {
-      last_by_tree_.emplace_back(notification.root, notification.time);
-    } else if (always || notification.time - last->second >= interval_) {
-      last->second = notification.time;
-    } else {
-      continue;
-    }
-    toasts.push_back(governor_toast(notification));
   }
   baseline_ = true;
-  // Trees whose last toast is past the interval no longer limit anything.
-  if (newest_) {
-    const WallTime now = newest_->first;
-    std::erase_if(last_by_tree_,
-                  [&](const auto& entry) { return now - entry.second >= interval_; });
-  }
   return toasts;
 }
 

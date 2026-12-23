@@ -224,6 +224,19 @@ TEST(DashboardModelTest, ToastsOnlyForToastsDecidedAfterTheTrayConnected) {
   EXPECT_TRUE(model.take_toasts().empty()) << "each toast is taken once";
 }
 
+// Observed on the reference machine: up to 40 toasts a day about the same few programs. The alert
+// is listed, without a toast.
+TEST(DashboardModelTest, MemoryGrowthIsListedWithoutAToast) {
+  DashboardModel model;
+  model.apply(with_alerts(start, testing::Json::array()));
+  model.apply(with_alerts(
+      start + 1, testing::Json::array({testing::alert_json("process.memory-leak", "chrome.exe",
+                                                           "warning", true, start + 1)})));
+  EXPECT_TRUE(model.take_toasts().empty());
+  ASSERT_TRUE(model.alerts().has_value());
+  EXPECT_EQ((*model.alerts()).size(), 1U);
+}
+
 // Governor spec, "Rate-Limited Owner Notifications": a notification badges the icon while it
 // waits, new ones become toasts, and a failed request is shown until the next answer.
 TEST(DashboardModelTest, GovernorNotificationsBadgeTheIconAndBecomeToasts) {

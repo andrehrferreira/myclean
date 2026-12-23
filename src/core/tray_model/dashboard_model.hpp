@@ -3,6 +3,7 @@
 #include <chrono>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -82,9 +83,12 @@ class DashboardModel {
   [[nodiscard]] const std::optional<std::vector<AlertRow>>& alerts() const { return alerts_; }
   // Why the owner's last snooze or dismiss failed; empty when it worked or none was made.
   [[nodiscard]] const std::string& alert_action_error() const { return alert_action_error_; }
+  // Alerts only listed, never toasted: the same long-running programs raise this one every hour,
+  // up to 40 times a day.
+  static constexpr std::string_view quiet_rule = "process.memory-leak";
   // The alerts the service decided to toast since the previous call, oldest first. The first
   // alert list after the tray started only sets the baseline: alerts raised while the tray was
-  // not running are reflected in the badge, not toasted.
+  // not running are reflected in the badge, not toasted. Alerts of quiet_rule never are.
   [[nodiscard]] std::vector<AlertRow> take_toasts();
 
   // The Freezes view; nullopt before the first.
