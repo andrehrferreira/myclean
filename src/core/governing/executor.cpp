@@ -94,6 +94,13 @@ Result<void> both(const Result<void>& first, const Result<void>& second) {
   return first ? second : first;
 }
 
+// "CPU 50 %, commit 3424 MiB"
+std::string cap_text(const governor::JobLimits& limits) {
+  const std::string cpu = std::format("CPU {} %", limits.cpu_percent);
+  return limits.commit ? std::format("{}, commit {} MiB", cpu, limits.commit->count() >> 20U)
+                       : cpu + ", no commit cap";
+}
+
 // The command's members and its root, which identify the jobs of its tree.
 std::vector<governor::ProcessKey> tree_keys(const governor::Command& command) {
   std::vector<governor::ProcessKey> keys = command.members;
@@ -211,6 +218,10 @@ std::string Executor::apply_cap(const governor::Command& command) {
     }
     return tally.text();
   }
+  // Capped already, and memory ran short or recovered since: the same jobs take the new limits.
+  if (const std::vector<TrackedJob*> capped = jobs_->caps_of(tree_keys(command)); !capped.empty()) {
+    return change_caps(capped, cap);
+  }
   if (command.in_myclean_job) {
     if (TrackedJob* tree = jobs_->tree_job_of(command.root); tree != nullptr) {
       return tighten(*tree, cap);
@@ -238,22 +249,41 @@ std::string Executor::apply_cap(const governor::Command& command) {
     }
     tally.add(key.pid, assigned);
   }
-  return std::format("cap job {} (CPU {} %, commit {} MiB): {}", job.job->ref().object_name(),
-                     cap.cpu_percent, cap.commit.count() >> 20U, tally.text());
+  return std::format("cap job {} ({}): {}", job.job->ref().object_name(), cap_text(cap),
+                     tally.text());
+}
+
+std::string Executor::change_caps(const std::vector<TrackedJob*>& jobs,
+                                  const governor::JobLimits& cap) {
+  std::string text;
+  for (TrackedJob* job : jobs) {
+    text += text.empty() ? "" : "; ";
+    if (job->role != governor::JobRole::cap_job) {
+      text += tighten(*job, cap);
+      continue;
+    }
+    text += std::format("cap job {} set to {}", job->job->ref().object_name(), cap_text(cap));
+    if (const Result<void> set = JobBook::set_limits(*job, cap); !set) {
+      text += " failed: " + set.error().message;
+    }
+  }
+  return text;
 }
 
 std::string Executor::tighten(TrackedJob& job, const governor::JobLimits& cap) {
   const governor::JobLimits base = job.tightened_from.value_or(job.limits);
   job.tightened_from = base;
-  governor::JobLimits tightened{.cpu_percent = std::min(base.cpu_percent, cap.cpu_percent),
-                                .commit = std::min(base.commit, cap.commit)};
-  if (base.notification && *base.notification < tightened.commit) {
-    tightened.notification = base.notification;
+  governor::JobLimits tightened = base;
+  tightened.cpu_percent = std::min(base.cpu_percent, cap.cpu_percent);
+  if (cap.commit && (!base.commit || *cap.commit < *base.commit)) {
+    tightened.commit = cap.commit;
+    if (base.notification && *base.notification >= *cap.commit) {
+      tightened.notification.reset();
+    }
   }
   const Result<void> set = JobBook::set_limits(job, tightened);
   const std::string text =
-      std::format("tree job {} tightened to CPU {} %, commit {} MiB", job.job->ref().object_name(),
-                  tightened.cpu_percent, tightened.commit.count() >> 20U);
+      std::format("tree job {} tightened to {}", job.job->ref().object_name(), cap_text(tightened));
   return set ? text : text + " failed: " + set.error().message;
 }
 

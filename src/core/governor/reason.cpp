@@ -41,7 +41,11 @@ std::optional<Reason> parse_reason(std::string_view text) {
 }
 
 bool is_pressure_signal(Reason reason) {
-  return reason == Reason::cpu || reason == Reason::available_memory || reason == Reason::commit ||
+  return reason == Reason::cpu || is_memory_signal(reason);
+}
+
+bool is_memory_signal(Reason reason) {
+  return reason == Reason::available_memory || reason == Reason::commit ||
          reason == Reason::hard_faults;
 }
 

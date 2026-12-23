@@ -92,7 +92,7 @@ Result<TrackedJob*> JobBook::adopt(std::unique_ptr<os::IJob> job, const JobRecor
 Result<void> JobBook::set_limits(TrackedJob& job, const governor::JobLimits& limits) {
   os::IJob& object = *job.job;
   Result<void> set = object.set_cpu_cap(static_cast<double>(limits.cpu_percent)).and_then([&] {
-    return object.set_commit_cap(limits.commit);
+    return limits.commit ? object.set_commit_cap(*limits.commit) : object.lift_commit_cap();
   });
   if (set) {
     set = limits.notification ? object.set_commit_notification(*limits.notification)
@@ -207,7 +207,7 @@ void JobBook::handle(TrackedJob& job, const os::JobEvent& event) {
       if (job.memory_limit_pids.insert(event.pid).second) {
         record(job, EventKind::job_memory_limit, governor::Reason::commit,
                std::format("pid {}: a commit beyond the job's cap of {} was refused", event.pid,
-                           mib_text(job.limits.commit)));
+                           mib_text(job.limits.commit.value_or(Bytes{}))));
       }
       break;
     case os::JobEventKind::notification_limit:
@@ -241,7 +241,7 @@ void JobBook::check_commit(TrackedJob& job, Bytes committed) {
     static_cast<void>(job.job->clear_commit_notification());
     return;
   }
-  if (job.notification.on_sample(committed, job.limits.commit) ==
+  if (job.notification.on_sample(committed, job.limits.commit.value_or(Bytes{})) ==
       governor::CommitNotificationLimit::Action::rearm) {
     if (Result<void> armed = job.job->set_commit_notification(limit); !armed) {
       spdlog::warn("governor: re-arm {}: {}", job.job->ref().object_name(), armed.error().message);

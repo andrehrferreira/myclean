@@ -266,13 +266,17 @@ the service (`svc::GovernorComponent`), over the `core/os` job and process inter
   missing), steps 1-3 are rolled back (`telemetry_stalled`), the component reports it, and
   pressure is judged afresh once the samples are back; a suspend still waits for the owner.
 - **Ladder:** on the heaviest unprotected tree, one step at a time with a 10 s cooldown:
-  priority + memory priority, EcoQoS, cap (a cap job at 50 % CPU and commit + 25 %; a tree in
-  its MyClean tree job has that job tightened instead), suspend (persisted in
+  priority + memory priority, EcoQoS, cap (a cap job at 50 % CPU; a tree in its MyClean tree job
+  has that job tightened instead), suspend (persisted in
   `governor_suspend` before it is applied, with an owner notification), kill (opt-in per
   class). Build and test trees take the ladder first; another tree gets a step only when none
   of them can. Cap and suspend apply only to the classes in `[ladder] cap` and `suspend` (build
   and test): any other tree stops at EcoQoS, so a program the owner works in is never frozen.
-  Suspend and kill need a memory signal: CPU pressure alone stops at the cap.
+  Suspend and kill need a memory signal: CPU pressure alone stops at the cap, and that cap
+  leaves the class's commit cap as it is. Only while memory is short does the cap also hold the
+  commit at the tree's own + 25 %, at least 4 GiB above it: a tree capped in CPU only gets it as
+  its next step, before a suspend, and it is lifted once the memory signals were at their exit
+  thresholds for 60 s, however long the CPU holds the pressure.
   Steps 1-3 roll back when pressure clears; a suspend waits for the owner (Resume,
   Kill, Allow once, Always allow, through the tray), a pause or the stop. Every step and
   rollback is a `governor_event` row and a `GovernorStep` entry in `action_log`. The values

@@ -103,8 +103,11 @@ bool job_class(rules::ProcessClass process_class) {
 }
 
 std::string limits_text(const governor::JobLimits& limits) {
-  std::string text = std::format("CPU {} %, commit {} GiB", limits.cpu_percent,
-                                 static_cast<double>(limits.commit.count()) / (1ULL << 30U));
+  std::string text = std::format("CPU {} %", limits.cpu_percent);
+  if (limits.commit) {
+    text +=
+        std::format(", commit {} GiB", static_cast<double>(limits.commit->count()) / (1ULL << 30U));
+  }
   if (limits.notification) {
     text += std::format(", notification at {} GiB",
                         static_cast<double>(limits.notification->count()) / (1ULL << 30U));
@@ -1449,6 +1452,7 @@ Json Governor::jobs_json() const {
   Json jobs = Json::array();
   for (const std::unique_ptr<TrackedJob>& job : jobs_.jobs()) {
     const std::optional<Bytes> used = job->committed;
+    const std::optional<Bytes> cap = job->limits.commit;
     jobs.push_back(Json{{"name", job->job->ref().object_name()},
                         {"role", governor::to_string(job->role)},
                         {"class", rules::to_string(job->process_class)},
@@ -1457,7 +1461,7 @@ Json Governor::jobs_json() const {
                         {"members", job->members.size()},
                         {"adopted", job->adopted},
                         {"cpu_cap_percent", job->limits.cpu_percent},
-                        {"commit_cap", job->limits.commit.count()},
+                        {"commit_cap", cap ? Json(cap->count()) : Json(nullptr)},
                         {"commit_used", used ? Json(used->count()) : Json(nullptr)}});
   }
   return jobs;

@@ -13,7 +13,8 @@ enum class Reason {
   commit,
   hard_faults,
   // Ladder bookkeeping.
-  pressure_cleared,   // steps 1-3 rolled back after the clear hysteresis
+  pressure_cleared,   // steps 1-3 rolled back after the clear hysteresis, or only step 3's commit
+                      // cap once memory alone recovered
   joined_tree,        // a process that joined a throttled tree got the tree's steps
   protected_process,  // "protected": a throttled process became protected (foreground, ...)
   telemetry_stalled,  // no process table or system metric for Governor::stall_limit: 1-3 undone
@@ -38,5 +39,7 @@ enum class Reason {
 
 // One of cpu, available_memory, commit and hard_faults.
 [[nodiscard]] bool is_pressure_signal(Reason reason);
+// One of available_memory, commit and hard_faults: memory is short.
+[[nodiscard]] bool is_memory_signal(Reason reason);
 
 }  // namespace myclean::governor

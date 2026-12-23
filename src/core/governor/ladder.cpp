@@ -38,8 +38,7 @@ bool has(const std::vector<Reason>& reasons, Reason reason) {
 }
 
 bool memory_pressure(const std::vector<Reason>& reasons) {
-  return has(reasons, Reason::commit) || has(reasons, Reason::available_memory) ||
-         has(reasons, Reason::hard_faults);
+  return std::ranges::any_of(reasons, is_memory_signal);
 }
 
 // Build and test trees are the work the governor exists to hold back; another tree (a program the
@@ -116,6 +115,9 @@ std::vector<Command> LadderEngine::tick(LadderInput input) {
     return out;
   }
   catch_up(out);
+  if (!input.pressure.memory_shortage) {
+    lift_commit_caps(out);
+  }
   if (input.pressure.state == PressureState::pressure && !input.pressure.clearing) {
     escalate(input, out);
   }
@@ -161,7 +163,8 @@ void LadderEngine::rehome(std::vector<Command>& out) {
       merged.level = std::max(merged.level, mark.level);
       merged.suspended = merged.suspended || mark.suspended;
       target.last_step = std::max(target.last_step, state.last_step);
-      target.cap = target.cap ? target.cap : state.cap;
+      // Of two caps the one with a commit cap, which lift_commit_caps must still undo.
+      target.cap = target.cap && (target.cap->commit || !state.cap) ? target.cap : state.cap;
       target.killed = target.killed || state.killed;
     }
     release(root, released, Reason::protected_process, Actor::governor(), true, out);
@@ -212,6 +215,21 @@ void LadderEngine::catch_up(std::vector<Command>& out) {
       }
       out.push_back(std::move(step));
     }
+  }
+}
+
+void LadderEngine::lift_commit_caps(std::vector<Command>& out) {
+  for (auto& [root, state] : trees_) {
+    if (!state.cap || !state.cap->commit) {
+      continue;
+    }
+    state.cap->commit.reset();
+    Command step =
+        command(CommandKind::apply_step, root, state, Step::cap_job, Reason::pressure_cleared);
+    step.cap = state.cap;
+    std::ranges::transform(state.marks, std::back_inserter(step.members),
+                           [](const auto& entry) { return entry.first; });
+    out.push_back(std::move(step));
   }
 }
 
@@ -279,7 +297,14 @@ std::optional<Step> LadderEngine::next_step(const Tree& tree, const TreeState* s
     return throttle_step(level + 1);
   }
   // Priority, EcoQoS and the cap settle a CPU shortage; only a memory shortage suspends.
-  if (!memory || !suspend_enabled(policy_, process_class)) {
+  if (!memory) {
+    return std::nullopt;
+  }
+  // Capped in CPU only: its commit is capped before it is suspended.
+  if (state->cap && !state->cap->commit && cap_enabled(policy_, process_class)) {
+    return Step::cap_job;
+  }
+  if (!suspend_enabled(policy_, process_class)) {
     return std::nullopt;
   }
   const bool blocked = std::ranges::any_of(tree.members, [&](std::size_t member) {
@@ -305,7 +330,7 @@ void LadderEngine::apply(const Tree& tree, Step step, Reason reason, MonoTime no
     case Step::ecoqos:
     case Step::cap_job: {
       if (step == Step::cap_job) {
-        state.cap = cap_job_limits(tree.private_bytes, policy_);
+        state.cap = cap_job_limits(tree.private_bytes, is_memory_signal(reason), policy_);
         applied.cap = state.cap;
       }
       const int level = static_cast<int>(step) + 1;

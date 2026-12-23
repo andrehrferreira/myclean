@@ -1,5 +1,6 @@
 #include "core/governor/pressure.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <optional>
@@ -76,10 +77,18 @@ const PressureStatus& PressureDetector::update(const PressureSample& sample, boo
     reasons.push_back(Reason::hard_faults);
   }
 
+  const bool memory_signal = std::ranges::any_of(reasons, is_memory_signal);
+  const bool memory_calm =
+      sample.available >= policy_.available_exit && commit <= policy_.commit_exit_percent &&
+      (!memory_short || sample.hard_faults_per_second <= policy_.hard_faults_exit);
+  track(memory_calm_since_, memory_calm, covered_from);
+
   if (status_.state == PressureState::normal) {
     if (!reasons.empty()) {
-      status_ = {
-          .state = PressureState::pressure, .reasons = std::move(reasons), .clearing = false};
+      status_ = {.state = PressureState::pressure,
+                 .reasons = std::move(reasons),
+                 .clearing = false,
+                 .memory_shortage = memory_signal};
       calm_since_.reset();
     }
     return status_;
@@ -88,10 +97,14 @@ const PressureStatus& PressureDetector::update(const PressureSample& sample, boo
   if (!reasons.empty()) {
     status_.reasons = std::move(reasons);
   }
-  const bool calm = sample.cpu_percent <= policy_.cpu_exit_percent &&
-                    sample.available >= policy_.available_exit &&
-                    commit <= policy_.commit_exit_percent &&
-                    (!memory_short || sample.hard_faults_per_second <= policy_.hard_faults_exit);
+  if (memory_signal) {
+    status_.memory_shortage = true;
+  } else if (status_.memory_shortage &&
+             held(memory_calm_since_, sample.time, policy_.clear_after)) {
+    status_.memory_shortage = false;
+    status_.reasons = {Reason::cpu};  // the only signal that can still hold the pressure
+  }
+  const bool calm = sample.cpu_percent <= policy_.cpu_exit_percent && memory_calm;
   track(calm_since_, calm, covered_from);
   if (held(calm_since_, sample.time, policy_.clear_after)) {
     status_ = {};

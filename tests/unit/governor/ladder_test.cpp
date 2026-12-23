@@ -42,7 +42,10 @@ LadderPolicy full_ladder() {
 }
 
 PressureStatus under(Reason reason) {
-  return {.state = PressureState::pressure, .reasons = {reason}, .clearing = false};
+  return {.state = PressureState::pressure,
+          .reasons = {reason},
+          .clearing = false,
+          .memory_shortage = is_memory_signal(reason)};
 }
 
 const PressureStatus cpu_pressure = under(Reason::cpu);
@@ -199,7 +202,92 @@ TEST_F(LadderTest, LadderEscalatesWithCooldown) {
   ASSERT_TRUE(third[0].cap.has_value());
   const JobLimits cap = third[0].cap.value_or(JobLimits{});
   EXPECT_EQ(cap.cpu_percent, 50);
-  EXPECT_EQ(cap.commit, Bytes{(5ULL << 30U) / 2});  // 2 GiB + 25 %
+  EXPECT_FALSE(cap.commit.has_value());  // only the CPU is short
+}
+
+// Observed on the reference machine: with 33 GiB and more available, trees capped under CPU
+// pressure at their commit plus 25 % had std::bad_alloc, STATUS_NO_MEMORY and compilers out of
+// memory.
+TEST_F(LadderTest, CpuPressureNeverCapsTheCommit) {
+  add_tree(700, "cargo.exe", 90.0, 1_GiB, ProcessClass::build);
+  add_tree(800, "ctest.exe", 60.0, 1_GiB, ProcessClass::test);
+  int caps = 0;
+  for (const Command& step : applied(seconds_of(300, cpu_pressure))) {
+    if (step.step == Step::cap_job) {
+      ++caps;
+      EXPECT_EQ(step.cap, (JobLimits{.cpu_percent = 50})) << step.root.pid;
+    }
+  }
+  EXPECT_EQ(caps, 2);
+}
+
+TEST_F(LadderTest, MemoryShortageCapsTheCommit) {
+  add_tree(700, "cargo.exe", 90.0, 40_GiB, ProcessClass::build);
+  escalate_to(700, Step::ecoqos);
+  const std::vector<Command> steps = applied(seconds_of(10, memory_pressure));
+  ASSERT_EQ(steps.size(), 1U);
+  EXPECT_EQ(steps[0].step, Step::cap_job);
+  EXPECT_EQ(steps[0].cap, (JobLimits{.cpu_percent = 50, .commit = 50_GiB}));  // + 25 %
+}
+
+// A tree capped while only the CPU was short: when memory runs short too, its commit is capped
+// first, and it is suspended only if that does not help.
+TEST_F(LadderTest, MemoryShortageCapsTheCommitOfACappedTreeBeforeTheSuspend) {
+  add_tree(700, "cargo.exe", 90.0, 4_GiB, ProcessClass::build);
+  static_cast<void>(seconds_of(60, cpu_pressure));
+  ASSERT_EQ(engine().step_of(builder().key_of(700)), Step::cap_job);
+  const std::vector<Command> steps = applied(second(memory_pressure));
+  ASSERT_EQ(steps.size(), 1U);
+  EXPECT_EQ(steps[0].step, Step::cap_job);
+  EXPECT_EQ(steps[0].reason, Reason::commit);
+  EXPECT_EQ(steps[0].cap, (JobLimits{.cpu_percent = 50, .commit = 8_GiB}));  // + 4 GiB
+  EXPECT_TRUE(applied(seconds_of(9, memory_pressure)).empty());
+  const std::vector<Command> next = applied(second(memory_pressure));
+  ASSERT_EQ(next.size(), 1U);
+  EXPECT_EQ(next[0].step, Step::suspend);
+}
+
+// Memory recovered but the CPU holds the pressure: the commit cap goes, the CPU cap stays.
+TEST_F(LadderTest, CommitCapIsLiftedOnceMemoryRecovers) {
+  add_tree(700, "cargo.exe", 90.0, 4_GiB, ProcessClass::build);
+  escalate_to(700, Step::cap_job);
+  PressureStatus recovering = cpu_pressure;
+  recovering.memory_shortage = true;  // not at its exit thresholds for long enough yet
+  EXPECT_TRUE(seconds_of(30, recovering).empty());
+  const std::vector<Command> commands = second(cpu_pressure);
+  ASSERT_EQ(commands.size(), 1U);
+  EXPECT_EQ(commands[0].kind, CommandKind::apply_step);
+  EXPECT_EQ(commands[0].step, Step::cap_job);
+  EXPECT_EQ(commands[0].reason, Reason::pressure_cleared);
+  EXPECT_EQ(commands[0].cap, (JobLimits{.cpu_percent = 50}));
+  EXPECT_EQ(pids(commands[0].members), (std::vector<std::uint32_t>{700, 701}));
+  EXPECT_TRUE(seconds_of(60, cpu_pressure).empty());
+  EXPECT_EQ(engine().step_of(builder().key_of(700)), Step::cap_job);
+}
+
+// Two capped trees become one (their protected parent is protected no more), only the second with
+// a commit cap: it is still lifted.
+TEST_F(LadderTest, CommitCapOfAMergedTreeIsLifted) {
+  builder()
+      .add(600, std::nullopt, "editor.exe")
+      .add(700, 600, "light.exe", ProcessClass::normal, 60.0, 1_GiB)
+      .add(800, 600, "heavy.exe", ProcessClass::normal, 50.0, 8_GiB);
+  foreground() = 600;
+  static_cast<void>(seconds_of(60, cpu_pressure));
+  ASSERT_EQ(engine().step_of(builder().key_of(700)), Step::cap_job);
+  ASSERT_EQ(engine().step_of(builder().key_of(800)), Step::cap_job);
+  const std::vector<Command> capped = applied(second(memory_pressure));
+  ASSERT_EQ(capped.size(), 1U);
+  ASSERT_EQ(capped[0].root.pid, 800U);
+  foreground().reset();
+  PressureStatus recovering = cpu_pressure;
+  recovering.memory_shortage = true;
+  static_cast<void>(second(recovering));  // 600 joins with the tree's steps
+  const std::vector<Command> lifted = applied(second(cpu_pressure));
+  ASSERT_EQ(lifted.size(), 1U);
+  EXPECT_EQ(lifted[0].root.pid, 600U);
+  EXPECT_EQ(lifted[0].cap, (JobLimits{.cpu_percent = 50}));
+  EXPECT_EQ(pids(lifted[0].members), (std::vector<std::uint32_t>{600, 700, 800}));
 }
 
 TEST_F(LadderTest, SuspendNotifiesTheOwner) {
@@ -290,7 +378,8 @@ TEST_F(LadderTest, CpuPressureStopsAtTheCap) {
   EXPECT_EQ(engine().step_of(builder().key_of(700)), Step::cap_job);
   EXPECT_TRUE(of_kind(seconds_of(300, cpu_pressure), CommandKind::persist_suspend).empty());
   EXPECT_EQ(engine().step_of(builder().key_of(700)), Step::cap_job);
-  EXPECT_EQ(of_kind(seconds_of(10, memory_pressure), CommandKind::persist_suspend).size(), 1U);
+  // The commit cap comes first, then the suspend.
+  EXPECT_EQ(of_kind(seconds_of(11, memory_pressure), CommandKind::persist_suspend).size(), 1U);
 }
 
 // Observed on the reference machine: while a build ran, the ladder capped Discord, Teams and
@@ -360,13 +449,13 @@ TEST_F(LadderTest, GameModeLadderUsesItsCooldown) {
   EXPECT_EQ(next[0].step, Step::ecoqos);
 }
 
-TEST_F(LadderTest, CapJobKeepsAtLeast64MiBHeadroom) {
+TEST_F(LadderTest, CapJobKeepsAtLeastTheMinimumHeadroom) {
   add_tree(600, "small.exe", 60.0, 100_MiB);
   escalate_to(600, Step::ecoqos);
-  const std::vector<Command> steps = applied(seconds_of(10, cpu_pressure));
+  const std::vector<Command> steps = applied(seconds_of(10, memory_pressure));
   ASSERT_EQ(steps.size(), 1U);
   ASSERT_TRUE(steps[0].cap.has_value());
-  EXPECT_EQ(steps[0].cap.value_or(JobLimits{}).commit, 164_MiB);
+  EXPECT_EQ(steps[0].cap.value_or(JobLimits{}).commit, 100_MiB + 4_GiB);
 }
 
 TEST_F(LadderTest, StepCarriesTheRootsJobFlag) {

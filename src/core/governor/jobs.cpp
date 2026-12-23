@@ -42,10 +42,13 @@ std::optional<JobLimits> class_job_limits(rules::ProcessClass process_class,
                    .notification = share(caps.commit, policy.notification_percent)};
 }
 
-JobLimits cap_job_limits(Bytes tree_commit, const LadderPolicy& policy) {
-  const Bytes headroom = std::max(share(tree_commit, policy.cap_commit_headroom_percent),
-                                  policy.cap_commit_min_headroom);
-  return {.cpu_percent = policy.cap_cpu_percent, .commit = tree_commit + headroom};
+JobLimits cap_job_limits(Bytes tree_commit, bool memory_shortage, const LadderPolicy& policy) {
+  JobLimits limits{.cpu_percent = policy.cap_cpu_percent};
+  if (memory_shortage) {
+    limits.commit = tree_commit + std::max(share(tree_commit, policy.cap_commit_headroom_percent),
+                                           policy.cap_commit_min_headroom);
+  }
+  return limits;
 }
 
 std::string_view to_string(JobPlacement placement) {

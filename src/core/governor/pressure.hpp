@@ -31,11 +31,16 @@ enum class PressureState { normal, pressure };
 struct PressureStatus {
   PressureState state = PressureState::normal;
   // In the pressure state: the signals past their entry threshold (dwell included) at the
-  // latest sample that had any, in Reason order. Empty in the normal state.
+  // latest sample that had any, in Reason order; cpu alone once memory_shortage ended. Empty in
+  // the normal state.
   std::vector<Reason> reasons;
   // In the pressure state: every signal is at its exit threshold and the clear timer runs. The
   // ladder takes no new step meanwhile.
   bool clearing = false;
+  // In the pressure state: a memory signal (is_memory_signal) passed its entry threshold, and the
+  // memory signals have not all been at their exit thresholds for clear_after since. False while
+  // the CPU alone holds the pressure.
+  bool memory_shortage = false;
 };
 
 // Entry: CPU above its threshold for the dwell, available memory below its threshold, commit
@@ -64,6 +69,7 @@ class PressureDetector {
   std::optional<MonoTime> cpu_since_;
   std::optional<MonoTime> faults_since_;
   std::optional<MonoTime> calm_since_;
+  std::optional<MonoTime> memory_calm_since_;
   PressureStatus status_;
 };
 

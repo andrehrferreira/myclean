@@ -53,7 +53,7 @@ TEST(GovernorPolicy, DefaultsAreTheSpecValues) {
   EXPECT_EQ(policy.ladder.game_cooldown, seconds{5});
   EXPECT_EQ(policy.ladder.cap_cpu_percent, 50);
   EXPECT_EQ(policy.ladder.cap_commit_headroom_percent, 25);
-  EXPECT_EQ(policy.ladder.cap_commit_min_headroom, 64_MiB);
+  EXPECT_EQ(policy.ladder.cap_commit_min_headroom, 4_GiB);
   EXPECT_EQ(policy.ladder.resume_blocks_suspend, minutes{10});
   EXPECT_TRUE(policy.ladder.kill.empty());
   EXPECT_EQ(policy.ladder.notification_interval, minutes{5});

@@ -45,8 +45,9 @@ class Executor {
   //    changed (a process whose state cannot be read or saved is left as it is), and roll_back
   //    restores it.
   //  - cap_job: a root in a MyClean tree job has that job tightened to the cap (CPU and commit,
-  //    whichever is lower); any other tree gets a cap job of its own, root first. roll_back
-  //    restores the tree job's limits or lifts and releases the cap job.
+  //    whichever is lower; a cap without a commit cap leaves the job its class's); any other tree
+  //    gets a cap job of its own, root first. A tree capped already has the new limits set on
+  //    those jobs. roll_back restores the tree job's limits or lifts and releases the cap job.
   //  - persist_suspend writes the suspends to governor_suspend; the apply_step suspend that
   //    follows suspends exactly the processes whose record was written, and takes back the
   //    record of a process it could not suspend.
@@ -99,6 +100,9 @@ class Executor {
   // Steps 1 and 2.
   [[nodiscard]] std::string throttle(const governor::Command& command);
   [[nodiscard]] std::string apply_cap(const governor::Command& command);
+  // New limits for the jobs of a tree capped already.
+  [[nodiscard]] static std::string change_caps(const std::vector<TrackedJob*>& jobs,
+                                               const governor::JobLimits& cap);
   [[nodiscard]] static std::string tighten(TrackedJob& job, const governor::JobLimits& cap);
   [[nodiscard]] std::string roll_back(const governor::Command& command);
   [[nodiscard]] std::string lift_caps(const governor::Command& command);

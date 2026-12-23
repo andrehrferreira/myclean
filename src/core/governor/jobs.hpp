@@ -15,8 +15,8 @@ namespace myclean::governor {
 
 // The limits of one job object.
 struct JobLimits {
-  int cpu_percent = 100;              // hard cap, share of the machine
-  Bytes commit;                       // JOB_OBJECT_LIMIT_JOB_MEMORY over the whole job
+  int cpu_percent = 100;        // hard cap, share of the machine
+  std::optional<Bytes> commit;  // JOB_OBJECT_LIMIT_JOB_MEMORY over the whole job; absent: none
   std::optional<Bytes> notification;  // commit notification limit; absent: none
   friend bool operator==(const JobLimits&, const JobLimits&) = default;
 };
@@ -28,9 +28,12 @@ struct JobLimits {
 [[nodiscard]] std::optional<JobLimits> class_job_limits(rules::ProcessClass process_class,
                                                         const JobPolicy& policy, bool game_mode);
 
-// Ladder step 3: CPU at cap_cpu_percent, commit at the tree's current commit plus
-// cap_commit_headroom_percent of it, never less than cap_commit_min_headroom above it.
-[[nodiscard]] JobLimits cap_job_limits(Bytes tree_commit, const LadderPolicy& policy);
+// Ladder step 3: CPU at cap_cpu_percent. Only in a memory shortage also a commit cap, at the
+// tree's current commit plus cap_commit_headroom_percent of it, never less than
+// cap_commit_min_headroom above it: with memory to spare, a tree that grows past such a cap would
+// be refused memory the machine has.
+[[nodiscard]] JobLimits cap_job_limits(Bytes tree_commit, bool memory_shortage,
+                                       const LadderPolicy& policy);
 
 // The job a starting process is in, before the governor acts.
 enum class JobMembership {

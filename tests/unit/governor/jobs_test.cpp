@@ -85,13 +85,23 @@ TEST(JobLimits, GameModeLowersOnlyTheBuildCpuCap) {
   EXPECT_EQ(limits_of(ProcessClass::build, strict, true).cpu_percent, 30);
 }
 
-TEST(JobLimits, CapJobHeadroom) {
+TEST(JobLimits, CapJobHeadroomInAMemoryShortage) {
   const LadderPolicy policy;
-  const JobLimits large = cap_job_limits(8_GiB, policy);
+  const JobLimits large = cap_job_limits(40_GiB, true, policy);
   EXPECT_EQ(large.cpu_percent, 50);
-  EXPECT_EQ(large.commit, 10_GiB);
+  EXPECT_EQ(large.commit, 50_GiB);
   EXPECT_FALSE(large.notification.has_value());
-  EXPECT_EQ(cap_job_limits(Bytes{}, policy).commit, 64_MiB);
+  // Observed on the reference machine: a test tree at 911 MiB, capped at 1139 MiB, was refused 59
+  // commits in 14 minutes. 25 % of a small tree is less than its next process needs.
+  EXPECT_EQ(cap_job_limits(911_MiB, true, policy).commit, 911_MiB + 4_GiB);
+  EXPECT_EQ(cap_job_limits(Bytes{}, true, policy).commit, 4_GiB);
+}
+
+TEST(JobLimits, CapJobLeavesCommitAloneInACpuShortage) {
+  const JobLimits cap = cap_job_limits(8_GiB, false, LadderPolicy{});
+  EXPECT_EQ(cap.cpu_percent, 50);
+  EXPECT_FALSE(cap.commit.has_value());
+  EXPECT_FALSE(cap.notification.has_value());
 }
 
 // ---- Commit notification limit --------------------------------------------------------------

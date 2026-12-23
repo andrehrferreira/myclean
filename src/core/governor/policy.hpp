@@ -39,8 +39,9 @@
 //   [ladder]
 //   cooldown_seconds              = 10  # at least this long between two steps on one tree
 //   cap_cpu_percent               = 50  # step 3: the cap job's CPU hard cap
-//   cap_commit_headroom_percent   = 25  # step 3: commit cap = tree commit + this share ...
-//   cap_commit_min_headroom_mib   = 64  # ... but at least this much above it
+//   cap_commit_headroom_percent   = 25  # step 3 in a memory shortage: commit cap = tree commit
+//                                       # + this share ...
+//   cap_commit_min_headroom_mib   = 4096  # ... but at least this much above it
 //   resume_blocks_suspend_minutes = 10  # after the owner's Resume, no new suspend this long
 //   cap     = ["build", "test"]         # classes that step 3 caps; other trees stop at EcoQoS
 //   suspend = ["build", "test"]         # classes that step 4 suspends; others stop at the cap
@@ -111,7 +112,9 @@ struct LadderPolicy {
   std::chrono::seconds game_cooldown{5};
   int cap_cpu_percent = 50;
   int cap_commit_headroom_percent = 25;
-  Bytes cap_commit_min_headroom{64ULL << 20U};
+  // Half of PressurePolicy::available_enter: a tree that grows by all of it still leaves the
+  // machine memory, and a build caught while small can start its compilers.
+  Bytes cap_commit_min_headroom{4ULL << 30U};
   std::chrono::minutes resume_blocks_suspend{10};
   // Classes whose trees step 3 caps and step 4 suspends. A tree of another class stops at
   // EcoQoS (not in `cap`) or at the cap (not in `suspend`): a program the owner works in is

@@ -113,20 +113,27 @@ TEST(GovernorLadder, StepsAreAppliedWithCooldownAndRecorded) {
                           "detail LIKE 'ecoqos bigjob.exe pid 300%' AND metrics LIKE 'cpu=95.0%'"),
             1);
 
-  // Step 3: a cap job of its own (the tree is in no MyClean job), CPU 50 %, commit + 25 %.
+  // Step 3: a cap job of its own (the tree is in no MyClean job), CPU 50 %. Only the CPU is
+  // short: no commit cap.
   machine.seconds(10);
   const std::vector<JobRecord> caps = jobs_of(machine.store(), JobRole::cap_job);
   ASSERT_EQ(caps.size(), 1U);
   EXPECT_EQ(caps[0].ref.job_class, "default");
   EXPECT_EQ(machine.os().job_limits(caps[0].ref).cpu_cap_percent, 50.0);
-  EXPECT_EQ(machine.os().job_limits(caps[0].ref).commit_cap, Bytes{(3_GiB).count() / 4 * 5});
+  EXPECT_FALSE(machine.os().job_limits(caps[0].ref).commit_cap.has_value());
   EXPECT_EQ(machine.process(worker).jobs, machine.process(bigjob).jobs);
 
-  // CPU pressure alone stops at the cap; with a memory shortage, step 4: suspend, persisted
-  // first, with a notification for the owner.
+  // CPU pressure alone stops at the cap; with a memory shortage the same cap job caps the commit
+  // too, then step 4: suspend, persisted first, with a notification for the owner.
   machine.seconds(30);
   EXPECT_EQ(machine.process(bigjob).suspend_count, 0U);
   memory_pressure(machine);
+  machine.second();
+  EXPECT_EQ(jobs_of(machine.store(), JobRole::cap_job).size(), 1U);
+  EXPECT_EQ(machine.os().job_limits(caps[0].ref).cpu_cap_percent, 50.0);
+  EXPECT_EQ(machine.os().job_limits(caps[0].ref).commit_cap, 7_GiB);  // 3 GiB + 4 GiB
+  machine.seconds(9);
+  EXPECT_EQ(machine.process(bigjob).suspend_count, 0U);
   machine.second();
   EXPECT_EQ(machine.process(bigjob).suspend_count, 1U);
   EXPECT_EQ(machine.process(worker).suspend_count, 1U);
@@ -176,7 +183,8 @@ TEST(GovernorLadder, ClearedPressureRollsBackButKeepsSuspends) {
   EXPECT_EQ(machine.count("SELECT SUM(count) FROM governor_suspend"), 1);
 }
 
-// Step 3 on a tree in its MyClean tree job tightens that job instead of nesting another.
+// Step 3 on a tree in its MyClean tree job tightens that job instead of nesting another. Under
+// CPU pressure the job keeps its class's commit cap.
 TEST(GovernorLadder, CapStepTightensTheTreeJobAndRollBackRestoresIt) {
   Machine machine;
   machine.start();
@@ -186,12 +194,53 @@ TEST(GovernorLadder, CapStepTightensTheTreeJobAndRollBackRestoresIt) {
   machine.seconds(35);
   EXPECT_TRUE(jobs_of(machine.store(), JobRole::cap_job).empty());
   EXPECT_EQ(machine.os().job_limits(tree).cpu_cap_percent, 50.0);
-  EXPECT_EQ(machine.os().job_limits(tree).commit_cap, 5_GiB);
+  EXPECT_EQ(machine.os().job_limits(tree).commit_cap, 96_GiB);
   machine.metrics()[std::string(telemetry::metric::cpu_utility)] = 30.0;
   machine.seconds(61);
   EXPECT_EQ(machine.os().job_limits(tree).cpu_cap_percent, 75.0);
   EXPECT_EQ(machine.os().job_limits(tree).commit_cap, 96_GiB);
   static_cast<void>(cargo);
+}
+
+TEST(GovernorLadder, CpuPressureLeavesTheTestTreeItsCommitCap) {
+  Machine machine;
+  machine.start();
+  machine.spawn(100, R"(C:\Python\Scripts\pytest.exe)", std::nullopt, true, 80.0, 1_GiB);
+  const os::JobRef tree = jobs_of(machine.store(), JobRole::tree_job).at(0).ref;
+  cpu_pressure(machine);
+  machine.seconds(35);
+  EXPECT_EQ(machine.os().job_limits(tree).cpu_cap_percent, 50.0);
+  EXPECT_EQ(machine.os().job_limits(tree).commit_cap, 64_GiB);
+}
+
+// The tree job's commit is capped only while memory is short, however long the CPU holds the
+// pressure afterwards.
+TEST(GovernorLadder, TreeJobGetsItsCommitCapBackOnceMemoryRecovers) {
+  Machine machine;
+  machine.start();
+  const ProcessKey cargo = machine.spawn(100, cargo_path, std::nullopt, true, 80.0, 4_GiB);
+  const os::JobRef tree = jobs_of(machine.store(), JobRole::tree_job).at(0).ref;
+  cpu_pressure(machine);
+  machine.seconds(60);
+  memory_pressure(machine);
+  machine.second();
+  EXPECT_EQ(machine.os().job_limits(tree).commit_cap, 8_GiB);  // 4 GiB + 4 GiB
+  EXPECT_FALSE(machine.os().job_limits(tree).commit_notification.has_value());
+
+  machine.metrics()[std::string(telemetry::metric::memory_commit)] = 40.0 * gib;
+  machine.seconds(59);
+  EXPECT_EQ(machine.os().job_limits(tree).commit_cap, 8_GiB);
+  machine.second();
+  EXPECT_EQ(machine.os().job_limits(tree).cpu_cap_percent, 50.0);  // the CPU is still short
+  EXPECT_EQ(machine.os().job_limits(tree).commit_cap, 96_GiB);
+  EXPECT_TRUE(machine.os().job_limits(tree).commit_notification.has_value());
+  EXPECT_EQ(machine.process(cargo).suspend_count, 0U);
+  EXPECT_TRUE(jobs_of(machine.store(), JobRole::cap_job).empty());
+
+  machine.metrics()[std::string(telemetry::metric::cpu_utility)] = 30.0;
+  machine.seconds(61);
+  EXPECT_EQ(machine.os().job_limits(tree).cpu_cap_percent, 75.0);
+  EXPECT_EQ(machine.os().job_limits(tree).commit_cap, 96_GiB);
 }
 
 // Scenario "Game never receives an action" and "System process ignored".

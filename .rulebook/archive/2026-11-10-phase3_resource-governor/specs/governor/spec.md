@@ -125,7 +125,7 @@ When CPU rises above 90 % again for 15 s
 Then the pressure state does not clear and the 60 s clear timer restarts once all signals are below their exit thresholds again
 
 ### Requirement: Escalation Ladder
-While under pressure the governor MUST act on the heaviest non-protected process tree (CPU and memory summed over a root and its descendants), applying one step at a time with at least 10 s between steps on the same tree: (1) priority class `BELOW_NORMAL` and memory priority `MEMORY_PRIORITY_LOW`; (2) EcoQoS execution-speed throttling; (3) assignment to a cap job with a 50 % CPU hard cap and a commit cap at the tree's current commit plus 25 % (never less than 64 MB above it; spike X4 §5.3); (4) suspend of the whole tree with an owner notification; (5) kill, only when kill is enabled for the tree's class. Kill SHALL be disabled for every class by default. Among the trees that can take a step, a `build` or `test` tree SHALL be chosen before any other. Steps 4 and 5 SHALL require a memory signal (commit, available memory or hard faults) among the pressure reasons: CPU pressure alone stops at the cap. Step 3 SHALL apply only to classes listed in `cap` and step 4 only to classes listed in `suspend`, both `build` and `test` by default: a tree of another class stops at EcoQoS, so a program the owner works in is never frozen and never has a commit cap that could make its allocations fail.
+While under pressure the governor MUST act on the heaviest non-protected process tree (CPU and memory summed over a root and its descendants), applying one step at a time with at least 10 s between steps on the same tree: (1) priority class `BELOW_NORMAL` and memory priority `MEMORY_PRIORITY_LOW`; (2) EcoQoS execution-speed throttling; (3) a cap at 50 % CPU, on the tree's own MyClean job or else on a cap job it is assigned to; (4) suspend of the whole tree with an owner notification; (5) kill, only when kill is enabled for the tree's class. Kill SHALL be disabled for every class by default. Among the trees that can take a step, a `build` or `test` tree SHALL be chosen before any other. Step 3 SHALL also cap the commit, at the tree's current commit plus 25 % and never less than 4 GB above it (spike X4 §5.3), only when a memory signal (commit, available memory or hard faults) is among the pressure reasons; under CPU pressure alone the tree MUST keep the commit cap of its class (96 GB `build`, 64 GB `test`). When a memory signal appears while a tree is capped in CPU only, the ladder SHALL cap its commit as the next step, before a suspend. The commit cap MUST be lifted, and the class's restored, once every memory signal has been at its exit threshold for 60 s, even while CPU pressure lasts. Steps 4 and 5 SHALL require a memory signal among the pressure reasons: CPU pressure alone stops at the cap. Step 3 SHALL apply only to classes listed in `cap` and step 4 only to classes listed in `suspend`, both `build` and `test` by default: a tree of another class stops at EcoQoS, so a program the owner works in is never frozen and never has a commit cap that could make its allocations fail.
 
 #### Scenario: Programs the owner works in stop at EcoQoS
 Given default configuration and a `default`-class tree T under persistent pressure
@@ -139,8 +139,31 @@ When the governor acts on T
 Then every process in T first receives priority `BELOW_NORMAL` and memory priority `MEMORY_PRIORITY_LOW`
 And the next step on T is applied no sooner than 10 s later
 
+#### Scenario: CPU pressure leaves the commit alone
+Given a `test` tree in its tree job and pressure whose only reason is `cpu`
+When the ladder applies step 3 to the tree
+Then the job's CPU hard cap is 50 % of the machine
+And its commit cap stays at 64 GB
+
+#### Scenario: Memory shortage caps the commit
+Given a `build` tree with 1 GB committed and pressure with reason `commit`
+When the ladder applies step 3 to the tree
+Then the job's commit cap is 5 GB
+
+#### Scenario: Memory shortage after a CPU-only cap
+Given a `build` tree capped in CPU only
+When available memory falls below 8 GB
+Then the next step on the tree caps its commit
+And the tree is suspended no sooner than 10 s later
+
+#### Scenario: Commit cap lifted when memory recovers
+Given a `build` tree with a commit cap from step 3
+When every memory signal has been at its exit threshold for 60 s while CPU stays above 90 %
+Then the tree's commit cap is 96 GB again
+And its CPU hard cap stays at 50 %
+
 #### Scenario: Suspend notifies the owner
-Given tree T has reached the cap-job step and pressure persists for another 10 s
+Given tree T has reached the cap-job step with a commit cap and pressure persists for another 10 s
 When the next step is applied
 Then every process in T is suspended
 And the owner receives a notification with Resume, Kill, Allow once and Always allow

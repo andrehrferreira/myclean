@@ -176,6 +176,50 @@ TEST_F(PressureTest, MemoryMustRecoverToItsExitThreshold) {
   EXPECT_EQ(status().state, PressureState::pressure);
 }
 
+// The CPU can hold the pressure long after memory recovered: the memory shortage ends on its own
+// clear hysteresis, so that nothing keeps refusing memory the machine has.
+TEST_F(PressureTest, MemoryShortageEndsWhileTheCpuHoldsThePressure) {
+  EXPECT_FALSE(cpu_for(15, 95.0).memory_shortage);
+  PressureSample busy = calm();
+  busy.cpu_percent = 95.0;
+  busy.available = 7_GiB;
+  EXPECT_TRUE(next(busy).memory_shortage);
+  busy.available = 9_GiB;  // above the entry, below the exit threshold
+  for (int second = 0; second < 90; ++second) {
+    EXPECT_TRUE(next(busy).memory_shortage);
+  }
+  busy.available = 20_GiB;
+  for (int second = 1; second < 60; ++second) {
+    ASSERT_TRUE(next(busy).memory_shortage) << second;
+  }
+  const PressureStatus& recovered = next(busy);
+  EXPECT_FALSE(recovered.memory_shortage);
+  EXPECT_EQ(recovered.state, PressureState::pressure);
+  EXPECT_EQ(recovered.reasons, std::vector<Reason>{Reason::cpu});
+}
+
+// The CPU between its exit and entry thresholds is no reason of its own, but it is all that holds
+// the pressure: the ladder must not go on acting on a commit shortage that is over.
+TEST_F(PressureTest, MemoryIsNoReasonAnyMoreOnceItsShortageEnds) {
+  PressureSample full = calm();
+  full.commit = 140_GiB;
+  full.cpu_percent = 85.0;
+  EXPECT_EQ(next(full).reasons, std::vector<Reason>{Reason::commit});
+  EXPECT_EQ(cpu_for(59, 85.0).reasons, std::vector<Reason>{Reason::commit});
+  const PressureStatus& recovered = cpu(85.0);
+  EXPECT_EQ(recovered.state, PressureState::pressure);
+  EXPECT_FALSE(recovered.memory_shortage);
+  EXPECT_EQ(recovered.reasons, std::vector<Reason>{Reason::cpu});
+}
+
+TEST_F(PressureTest, PressureThatStartsWithMemoryIsAMemoryShortage) {
+  PressureSample low = calm();
+  low.available = 7_GiB;
+  EXPECT_TRUE(next(low).memory_shortage);
+  EXPECT_FALSE(cpu_for(60, 30.0).memory_shortage);
+  EXPECT_EQ(status().state, PressureState::normal);
+}
+
 // Observed on the reference machine: after a memory hog exited, 76 GiB were available while
 // programs paged their memory back in at 13 000 hard faults/s; the governor stayed in pressure
 // and kept stepping. With memory to spare, hard faults are no shortage.
@@ -233,6 +277,10 @@ TEST(ReasonText, RoundTripsEveryReason) {
   EXPECT_EQ(to_string(Reason::orphaned_suspend), "orphaned_suspend");
   EXPECT_TRUE(is_pressure_signal(Reason::hard_faults));
   EXPECT_FALSE(is_pressure_signal(Reason::pause));
+  EXPECT_TRUE(is_memory_signal(Reason::available_memory));
+  EXPECT_TRUE(is_memory_signal(Reason::commit));
+  EXPECT_TRUE(is_memory_signal(Reason::hard_faults));
+  EXPECT_FALSE(is_memory_signal(Reason::cpu));
 }
 
 }  // namespace
