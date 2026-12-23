@@ -11,6 +11,7 @@
 #include "core/model/result.hpp"
 #include "core/safety/deny_list.hpp"
 #include "core/safety/paths.hpp"
+#include "platform/fs/win32_file_system.hpp"
 
 namespace myclean::platform {
 
@@ -51,15 +52,24 @@ tl::unexpected<Error> os_error(DWORD error, std::string_view action, const fs::p
 }  // namespace
 
 Result<void> remove_own_file(const fs::path& path, const safety::ProtectedLocations& locations) {
-  Result<fs::path> normalized = safety::normalize_path(path);
+  const Result<fs::path> normalized = safety::normalize_path(path);
   if (!normalized) {
     return tl::unexpected(normalized.error());
   }
-  if (const std::optional<std::string_view> rule = denied(*normalized, locations)) {
+  // The deny list holds long names, so an 8.3 alias would miss it (PROGRA~1) or, for the owner's
+  // own profile (RUNNER~1), look like another user's.
+  const Result<fs::path> long_form = Win32FileSystem{}.expand_short_names(*normalized);
+  if (!long_form) {
+    if (long_form.error().code == Errc::not_found) {
+      return {};
+    }
+    return tl::unexpected(long_form.error());
+  }
+  if (const std::optional<std::string_view> rule = denied(*long_form, locations)) {
     return fail(Errc::refused, "deny_list:" + std::string(*rule) + ": " + safety::to_utf8(path));
   }
   // The folders above it, so that no junction leads the delete somewhere else.
-  for (fs::path folder = normalized->parent_path(); folder.has_relative_path();
+  for (fs::path folder = long_form->parent_path(); folder.has_relative_path();
        folder = folder.parent_path()) {
     const DWORD attributes = ::GetFileAttributesW(folder.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES) {
@@ -74,7 +84,7 @@ Result<void> remove_own_file(const fs::path& path, const safety::ProtectedLocati
     }
   }
   const wil::unique_hfile file{
-      ::CreateFileW(normalized->c_str(), DELETE | FILE_READ_ATTRIBUTES,
+      ::CreateFileW(long_form->c_str(), DELETE | FILE_READ_ATTRIBUTES,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                     FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
   if (!file) {

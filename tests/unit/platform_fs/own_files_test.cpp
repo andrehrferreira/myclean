@@ -5,8 +5,10 @@
 #include "platform/fs/own_files.hpp"
 
 #include <filesystem>
+#include <string>
 
 #include <gtest/gtest.h>
+#include <windows.h>
 
 #include "core/model/result.hpp"
 #include "core/safety/deny_list.hpp"
@@ -16,6 +18,13 @@ namespace myclean::platform {
 namespace {
 
 namespace fs = std::filesystem;
+
+// `path` spelled with 8.3 names, where the volume keeps them.
+fs::path short_form(const fs::path& path) {
+  std::wstring text(32768, L'\0');
+  text.resize(::GetShortPathNameW(path.c_str(), text.data(), static_cast<DWORD>(text.size())));
+  return fs::path{text};
+}
 
 class OwnFilesTest : public ::testing::Test {
  protected:
@@ -59,6 +68,33 @@ TEST_F(OwnFilesTest, RefusesADenyListedPlaceAndAFolder) {
   ASSERT_FALSE(directory.has_value());
   EXPECT_EQ(directory.error().code, Errc::refused);
   EXPECT_TRUE(entry_exists(folder));
+}
+
+// The CI runner's %TEMP% is C:\Users\RUNNER~1\..., the owner's own profile by its short name.
+TEST_F(OwnFilesTest, ReadsShortNamesAsTheFoldersTheyStandFor) {
+  safety::ProtectedLocations places = locations();
+  places.owner_profile = root() / "Users" / "owner of this machine";
+  const fs::path own = places.owner_profile / "settings.txt";
+  const fs::path foreign = root() / "Users" / "another user" / "settings.txt";
+  places.windows = root() / "Windows of this machine";
+  const fs::path system = places.windows / "kernel.dll";
+  write_file(own, 8);
+  write_file(foreign, 8);
+  write_file(system, 8);
+  if (short_form(own).parent_path().filename() == own.parent_path().filename()) {
+    GTEST_SKIP() << "the volume keeps no 8.3 names";
+  }
+
+  const Result<void> removed = remove_own_file(short_form(own), places);
+  EXPECT_TRUE(removed.has_value()) << removed.error().message;
+  EXPECT_FALSE(entry_exists(own));
+
+  for (const fs::path& kept : {foreign, system}) {
+    const Result<void> refused = remove_own_file(short_form(kept), places);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, Errc::refused);
+    EXPECT_TRUE(entry_exists(kept));
+  }
 }
 
 TEST_F(OwnFilesTest, NeverDeletesThroughAJunction) {
