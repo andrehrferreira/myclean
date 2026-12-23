@@ -331,9 +331,12 @@ function Start-MyCleanService {
     if ($svc.Status -ne 'Stopped') { Stop-MyCleanService; $svc.Refresh() }
     Write-Log 'Starting service'
     $svc.Start()
-    # The store's integrity check reads the whole database before the service reports Running:
-    # 20 s for 790 MB with a cold cache on 2026-11-09, which a 20 s wait lost by half a second.
-    $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(120))
+    # The store's integrity check reads the whole database before the service reports Running, at
+    # about 40 MB/s with a cold cache: 20 s for 790 MB on 2026-11-09, 159 s for 5.7 GB on
+    # 2026-12-21. A fixed 120 s wait lost a good build on 2026-12-23, so it grows with the database.
+    $store = Join-Path $env:ProgramData 'MyClean\myclean.db'
+    $storeMb = if (Test-Path -LiteralPath $store) { (Get-Item -LiteralPath $store).Length / 1MB } else { 0 }
+    $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(120 + $storeMb / 20))
     $startedPid = Get-ServiceProcessId
     Start-Sleep -Seconds $HealthSeconds
     $svc.Refresh()
